@@ -1,0 +1,505 @@
+]-- Ultimate Accessory Manager v2.8 (Rayfield Fixed + Original Items Panel)
+-- Config list + auto fill + refresh + proper load/save/delete
+
+local Rayfield = loadstring(game:HttpGet('https://sirius.menu/rayfield'))()
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local HttpService = game:GetService("HttpService")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local player = Players.LocalPlayer
+
+-- ========== DATA & LOGIC (original) ==========
+local function fetchUsersFromGitHub()
+    local githubUrl = "https://raw.githubusercontent.com/Perseussy/lualua/refs/heads/main/lualua"
+    local success, response = pcall(function() return game:HttpGetAsync(githubUrl, true) end)
+    if success and response then
+        local users = {}
+        for line in response:gmatch("[^\r\n]+") do
+            local username = line:match("^%s*(.-)%s*$")
+            if username and username ~= "" and not username:match("^#") then table.insert(users, username) end
+        end
+        return users
+    end
+    return nil
+end
+
+local allowedUsers = fetchUsersFromGitHub() or {"UsernameHere"}
+local isAllowed = false
+for _, username in ipairs(allowedUsers) do
+    if player.Name == username then isAllowed = true break end
+end
+if not isAllowed then return end
+
+local slots = {"Hat", "Hair", "Shoulder", "Back", "Waist", "Front", "Face"}
+local selectedSlot = "Hat"
+local isHeadlessActive = false
+local isKorbloxActive = false
+local loopWaitTime = 45
+local SAVE_FOLDER = "AccessoryManager"
+pcall(function() if not isfolder(SAVE_FOLDER) then makefolder(SAVE_FOLDER) end end)
+
+local accessories = {}
+local loopMemory = {}
+local isLoopActive = false
+local mainLoopConnection = nil
+local refreshThread = nil
+
+-- ========== ORIGINAL ITEM PANEL VARIABLES & FUNCTIONS ==========
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "AccessoryManagerUI"
+screenGui.Parent = player:WaitForChild("PlayerGui")
+screenGui.ResetOnSpawn = false
+
+local itemPanelButtons = {}
+
+-- Draggable function (original)
+local function makeDraggable(frame)
+    local dragging = false
+    local dragInput, dragStart, startPos
+  
+    frame.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startPos = frame.Position
+            input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then dragging = false end
+            end)
+        end
+    end)
+  
+    frame.InputChanged:Connect(function(input)
+        if (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) and dragging then
+            dragInput = input
+        end
+    end)
+  
+    UserInputService.InputChanged:Connect(function(input)
+        if input == dragInput and dragging then
+            local delta = input.Position - dragStart
+            frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+        end
+    end)
+end
+
+-- ITEM PANEL (fully original)
+local panelFrame = Instance.new("Frame")
+panelFrame.Size = UDim2.new(0, 450, 0, 500)
+panelFrame.Position = UDim2.new(0.5, 50, 0.5, -250)
+panelFrame.BackgroundColor3 = Color3.fromRGB(20, 20, 40)
+panelFrame.Visible = false
+panelFrame.BorderSizePixel = 0
+panelFrame.Parent = screenGui
+panelFrame.ZIndex = 50
+
+local panelCorner = Instance.new("UICorner")
+panelCorner.CornerRadius = UDim.new(0, 12)
+panelCorner.Parent = panelFrame
+
+makeDraggable(panelFrame)
+
+local panelTitle = Instance.new("TextLabel")
+panelTitle.Size = UDim2.new(1, 0, 0, 50)
+panelTitle.BackgroundColor3 = Color3.fromRGB(30, 30, 55)
+panelTitle.Text = "📋 ITEM PANEL"
+panelTitle.TextColor3 = Color3.fromRGB(255, 255, 255)
+panelTitle.TextScaled = true
+panelTitle.Font = Enum.Font.GothamBlack
+panelTitle.Parent = panelFrame
+panelTitle.ZIndex = 51
+
+local panelTitleCorner = Instance.new("UICorner")
+panelTitleCorner.CornerRadius = UDim.new(0, 12)
+panelTitleCorner.Parent = panelTitle
+
+local scrollingFrame = Instance.new("ScrollingFrame")
+scrollingFrame.Size = UDim2.new(1, -20, 1, -120)
+scrollingFrame.Position = UDim2.new(0, 10, 0, 60)
+scrollingFrame.CanvasSize = UDim2.new(0, 0, 0, 0)
+scrollingFrame.ScrollBarThickness = 8
+scrollingFrame.BackgroundTransparency = 1
+scrollingFrame.Parent = panelFrame
+scrollingFrame.ZIndex = 51
+
+local UIListLayout = Instance.new("UIListLayout")
+UIListLayout.Padding = UDim.new(0, 8)
+UIListLayout.Parent = scrollingFrame
+
+UIListLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+    scrollingFrame.CanvasSize = UDim2.new(0, 0, 0, UIListLayout.AbsoluteContentSize.Y + 10)
+end)
+
+local closeItemPanel = Instance.new("TextButton")
+closeItemPanel.Size = UDim2.new(0.9, 0, 0, 40)
+closeItemPanel.Position = UDim2.new(0.05, 0, 1, -50)
+closeItemPanel.BackgroundColor3 = Color3.fromRGB(200, 80, 80)
+closeItemPanel.Text = "CLOSE PANEL"
+closeItemPanel.TextColor3 = Color3.fromRGB(255, 255, 255)
+closeItemPanel.TextScaled = true
+closeItemPanel.Font = Enum.Font.GothamBold
+closeItemPanel.Parent = panelFrame
+closeItemPanel.ZIndex = 51
+
+local closeCorner = Instance.new("UICorner")
+closeCorner.CornerRadius = UDim.new(0, 8)
+closeCorner.Parent = closeItemPanel
+
+-- ========== ORIGINAL UPDATE ITEM PANEL ==========
+local function updateItemPanel()
+    for _, button in pairs(itemPanelButtons) do
+        if button and button.Parent then button:Destroy() end
+    end
+    itemPanelButtons = {}
+  
+    for id, data in pairs(accessories) do
+        local itemButton = Instance.new("TextButton")
+        itemButton.Size = UDim2.new(1, 0, 0, 55)
+        itemButton.Text = "[" .. slots[data.SlotIndex] .. "] ID: " .. id ..
+                         "\nPos: " .. math.floor(data.Offset.X*100)/100 .. ", " ..
+                         math.floor(data.Offset.Y*100)/100 .. ", " ..
+                         math.floor(data.Offset.Z*100)/100 ..
+                         "\nRot: " .. math.floor(data.Rotation.X) .. "°, " ..
+                         math.floor(data.Rotation.Y) .. "°, " ..
+                         math.floor(data.Rotation.Z) .. "°"
+        itemButton.TextScaled = true
+        itemButton.BackgroundColor3 = Color3.fromRGB(60, 60, 80)
+        itemButton.TextColor3 = Color3.fromRGB(255, 255, 255)
+        itemButton.Font = Enum.Font.Gotham
+        itemButton.ZIndex = 52
+      
+        local buttonCorner = Instance.new("UICorner")
+        buttonCorner.CornerRadius = UDim.new(0, 8)
+        buttonCorner.Parent = itemButton
+      
+        itemButton.MouseButton1Click:Connect(function()
+            if accessories[id] and accessories[id].Handle then
+                accessories[id].Handle:Destroy()
+            end
+            accessories[id] = nil
+            loopMemory[id] = nil
+            itemButton:Destroy()
+            updateItemPanel()
+        end)
+      
+        itemButton.Parent = scrollingFrame
+        table.insert(itemPanelButtons, itemButton)
+    end
+  
+    panelTitle.Text = "📋 ITEM PANEL (" .. #itemPanelButtons .. " items)"
+end
+
+-- ========== FUNCTIONS (original) ==========
+local function updateAllAccessories()
+    for id, data in pairs(accessories) do
+        if data.Handle and data.TargetPart and data.Handle.Parent then
+            local cf = CFrame.new(data.Offset) * CFrame.Angles(math.rad(data.Rotation.X), math.rad(data.Rotation.Y), math.rad(data.Rotation.Z))
+            data.Handle.CFrame = data.TargetPart.CFrame * cf
+        end
+    end
+end
+
+local function addAccessory(itemId, slotName, offset, rotation)
+    if not player.Character then return end
+    local char = player.Character
+    local actualId = tostring(itemId):match("%d+")
+    if not actualId then return end
+    if accessories[actualId] then
+        if accessories[actualId].Handle then accessories[actualId].Handle:Destroy() end
+        accessories[actualId] = nil
+    end
+    local success, accessory = pcall(function() return game:GetObjects("rbxassetid://" .. actualId)[1] end)
+    if not success or not accessory or not accessory:IsA("Accessory") then return end
+    local handle = accessory:FindFirstChild("Handle")
+    if not handle then accessory:Destroy() return end
+    accessory.Parent = char
+    handle.CanCollide = false
+    handle.Massless = true
+  
+    local slotIndex = table.find(slots, slotName) or 1
+    local targetPart = (slotIndex == 1 or slotIndex == 2 or slotIndex == 7) and char:FindFirstChild("Head") or (char:FindFirstChild("UpperTorso") or char:FindFirstChild("Torso"))
+    accessories[actualId] = {
+        Accessory = accessory, Handle = handle, TargetPart = targetPart,
+        SlotIndex = slotIndex, Offset = offset, Rotation = rotation
+    }
+    if isLoopActive then
+        loopMemory[actualId] = {SlotIndex = slotIndex, Offset = offset, Rotation = rotation}
+    end
+  
+    updateItemPanel()
+    return actualId
+end
+
+local function refreshAllAccessories()
+    local temp = {}
+    for id, data in pairs(accessories) do
+        temp[id] = {SlotIndex = data.SlotIndex, Offset = data.Offset, Rotation = data.Rotation}
+        if data.Handle then data.Handle:Destroy() end
+    end
+    accessories = {}
+    task.wait(0.3)
+    for id, data in pairs(temp) do
+        addAccessory(id, slots[data.SlotIndex], data.Offset, data.Rotation)
+    end
+    updateItemPanel()
+end
+
+-- ========== RAYFIELD UI WINDOW ==========
+local Window = Rayfield:CreateWindow({
+    Name = "Ultimate Accessory Manager v2.8",
+    LoadingTitle = "Perseus Script",
+    LoadingSubtitle = "Rayfield + Original Items Panel",
+    ConfigurationSaving = { Enabled = false }
+})
+
+local MainTab = Window:CreateTab("Main", 4483362458)
+local VisualsTab = Window:CreateTab("Visuals", 4483362458)
+local ConfigTab = Window:CreateTab("Config", 4483362458)
+
+-- Global UI Variables
+local _ID = ""
+local _PX, _PY, _PZ = 0, 0, 0
+local _RX, _RY, _RZ = 0, 0, 0
+
+-- MAIN TAB
+MainTab:CreateSection("Add Accessory")
+MainTab:CreateInput({
+    Name = "Item ID",
+    PlaceholderText = "Enter ID...",
+    Callback = function(Text) _ID = Text end,
+})
+MainTab:CreateDropdown({
+    Name = "Select Slot",
+    Options = slots,
+    CurrentOption = "Hat",
+    Callback = function(Option) selectedSlot = Option end,
+})
+MainTab:CreateSection("Transform Settings")
+MainTab:CreateInput({Name = "Pos X", PlaceholderText = "0", Callback = function(t) _PX = tonumber(t) or 0 end})
+MainTab:CreateInput({Name = "Pos Y", PlaceholderText = "0", Callback = function(t) _PY = tonumber(t) or 0 end})
+MainTab:CreateInput({Name = "Pos Z", PlaceholderText = "0", Callback = function(t) _PZ = tonumber(t) or 0 end})
+MainTab:CreateInput({Name = "Rot X", PlaceholderText = "0", Callback = function(t) _RX = tonumber(t) or 0 end})
+MainTab:CreateInput({Name = "Rot Y", PlaceholderText = "0", Callback = function(t) _RY = tonumber(t) or 0 end})
+MainTab:CreateInput({Name = "Rot Z", PlaceholderText = "0", Callback = function(t) _RZ = tonumber(t) or 0 end})
+MainTab:CreateSection("Controls")
+MainTab:CreateButton({
+    Name = "➕ Add Accessory",
+    Callback = function() addAccessory(_ID, selectedSlot, Vector3.new(_PX, _PY, _PZ), Vector3.new(_RX, _RY, _RZ)) end,
+})
+MainTab:CreateButton({
+    Name = "📋 Open Items Panel (Original)",
+    Callback = function()
+        panelFrame.Visible = not panelFrame.Visible
+        if panelFrame.Visible then
+            updateItemPanel()
+        end
+    end,
+})
+MainTab:CreateButton({
+    Name = "🔄 Refresh Items",
+    Callback = function() refreshAllAccessories() end,
+})
+MainTab:CreateToggle({
+    Name = "🔁 Loop System",
+    CurrentValue = false,
+    Callback = function(Value)
+        isLoopActive = Value
+        if Value then
+            for id, data in pairs(accessories) do
+                loopMemory[id] = {SlotIndex = data.SlotIndex, Offset = data.Offset, Rotation = data.Rotation}
+            end
+            if not mainLoopConnection then mainLoopConnection = RunService.Heartbeat:Connect(updateAllAccessories) end
+            refreshThread = task.spawn(function()
+                while isLoopActive do
+                    task.wait(loopWaitTime)
+                    if isLoopActive then refreshAllAccessories() end
+                end
+            end)
+        else
+            if refreshThread then task.cancel(refreshThread) refreshThread = nil end
+        end
+    end,
+})
+MainTab:CreateSlider({
+    Name = "Loop Wait Time (Seconds)",
+    Range = {5, 300},
+    Increment = 1,
+    Suffix = "s",
+    CurrentValue = 45,
+    Callback = function(Value) loopWaitTime = Value end,
+})
+MainTab:CreateButton({
+    Name = "🗑️ Clear All",
+    Callback = function()
+        for _, d in pairs(accessories) do if d.Handle then d.Handle:Destroy() end end
+        accessories = {}
+        loopMemory = {}
+        updateItemPanel()
+    end,
+})
+
+-- VISUALS TAB
+VisualsTab:CreateSection("Character Modifications")
+VisualsTab:CreateToggle({
+    Name = "👤 Headless Mode",
+    CurrentValue = false,
+    Callback = function(state)
+        isHeadlessActive = state
+        local head = player.Character and player.Character:FindFirstChild("Head")
+        if head then
+            head.Transparency = state and 1 or 0
+            for _, v in pairs(head:GetChildren()) do if v:IsA("Decal") then v.Transparency = state and 1 or 0 end end
+        end
+    end,
+})
+VisualsTab:CreateToggle({
+    Name = "👢 Korblox Leg (Right)",
+    CurrentValue = false,
+    Callback = function(state)
+        isKorbloxActive = state
+        local rightLeg = player.Character and (player.Character:FindFirstChild("Right Leg") or player.Character:FindFirstChild("RightLeg"))
+        if rightLeg then
+            rightLeg.Transparency = state and 1 or 0
+            rightLeg.Material = state and Enum.Material.ForceField or Enum.Material.Plastic
+        end
+    end,
+})
+
+-- CONFIG TAB (fixed + single input + auto fill + refresh)
+ConfigTab:CreateSection("File Management")
+
+-- Function to scan config list
+local function getConfigList()
+    local configs = {}
+    pcall(function()
+        local files = listfiles(SAVE_FOLDER)
+        for _, file in ipairs(files) do
+            local name = file:match("([^/\\]+)%.json$")
+            if name then table.insert(configs, name) end
+        end
+    end)
+    return configs
+end
+
+-- Single input box
+local _ConfName = ""
+local configInput = ConfigTab:CreateInput({
+    Name = "Configuration Name",
+    PlaceholderText = "my_outfit",
+    Callback = function(Text) _ConfName = Text end,
+})
+
+-- Saved Configs dropdown
+local configDropdown = ConfigTab:CreateDropdown({
+    Name = "Saved Configs",
+    Options = getConfigList(),
+    CurrentOption = "None",
+    Callback = function(Option)
+        _ConfName = Option
+        configInput:Set(Option)  -- Paste into input box
+        Rayfield:Notify({Title = "Selected", Content = "Config: " .. Option .. " selected and loaded into input", Duration = 3})
+    end
+})
+
+-- Refresh List button
+ConfigTab:CreateButton({
+    Name = "🔄 Refresh List",
+    Callback = function()
+        configDropdown:Refresh(getConfigList())
+        Rayfield:Notify({Title = "List Refreshed", Content = "Saved configs updated", Duration = 3})
+    end,
+})
+
+ConfigTab:CreateButton({
+    Name = "💾 Save Config",
+    Callback = function()
+        if _ConfName == "" or _ConfName == "None" then
+            Rayfield:Notify({Title = "Error", Content = "Enter a valid config name or select from list!", Duration = 3})
+            return
+        end
+        local data = {Items = {}}
+        for id, d in pairs(accessories) do
+            data.Items[id] = {
+                slotIndex = d.SlotIndex,
+                offset = {X = d.Offset.X, Y = d.Offset.Y, Z = d.Offset.Z},
+                rotation = {X = d.Rotation.X, Y = d.Rotation.Y, Z = d.Rotation.Z}
+            }
+        end
+        pcall(function() writefile(SAVE_FOLDER.."/".._ConfName..".json", HttpService:JSONEncode(data)) end)
+        Rayfield:Notify({Title = "Success", Content = "Config saved: " .. _ConfName})
+        configDropdown:Refresh(getConfigList())  -- Auto refresh
+    end,
+})
+
+ConfigTab:CreateButton({
+    Name = "📂 Load Config",
+    Callback = function()
+        if _ConfName == "" or _ConfName == "None" then
+            Rayfield:Notify({Title = "Error", Content = "Select a config or enter name!", Duration = 3})
+            return
+        end
+        local path = SAVE_FOLDER.."/".._ConfName..".json"
+        if isfile(path) then
+            local data = HttpService:JSONDecode(readfile(path))
+            for id, item in pairs(data.Items) do
+                addAccessory(id, slots[item.slotIndex], Vector3.new(item.offset.X, item.offset.Y, item.offset.Z), Vector3.new(item.rotation.X, item.rotation.Y, item.rotation.Z))
+            end
+            updateItemPanel()
+            Rayfield:Notify({Title = "Loaded", Content = "Config loaded: " .. _ConfName})
+        else
+            Rayfield:Notify({Title = "Error", Content = "Config file not found!", Duration = 3})
+        end
+    end,
+})
+
+ConfigTab:CreateButton({
+    Name = "🗑️ Delete Config",
+    Callback = function()
+        if _ConfName == "" or _ConfName == "None" then
+            Rayfield:Notify({Title = "Error", Content = "Select a config or enter name!", Duration = 3})
+            return
+        end
+        local path = SAVE_FOLDER .. "/" .. _ConfName .. ".json"
+        if isfile(path) then
+            pcall(delfile, path)
+            Rayfield:Notify({Title = "Deleted", Content = _ConfName .. " config deleted", Duration = 4})
+            configDropdown:Refresh(getConfigList())  -- Auto refresh
+        else
+            Rayfield:Notify({Title = "Error", Content = "Config file not found!", Duration = 3})
+        end
+    end,
+})
+
+-- ========== CHARACTER PERSISTENCE & LOOP ==========
+player.CharacterAdded:Connect(function(char)
+    task.wait(1.5)
+    if isHeadlessActive then
+        local head = char:WaitForChild("Head", 5)
+        if head then
+            head.Transparency = 1
+            for _, v in pairs(head:GetChildren()) do if v:IsA("Decal") then v.Transparency = 1 end end
+        end
+    end
+    if isKorbloxActive then
+        local rl = char:WaitForChild("Right Leg", 5) or char:WaitForChild("RightLeg", 5)
+        if rl then rl.Transparency = 1 rl.Material = Enum.Material.ForceField end
+    end
+    if isLoopActive then
+        for id, data in pairs(loopMemory) do addAccessory(id, slots[data.SlotIndex], data.Offset, data.Rotation) end
+        updateItemPanel()
+    end
+end)
+
+mainLoopConnection = RunService.Heartbeat:Connect(updateAllAccessories)
+
+-- ========== CLOSE BUTTON ==========
+closeItemPanel.MouseButton1Click:Connect(function()
+    panelFrame.Visible = false
+end)
+
+Rayfield:Notify({
+    Title = "Loaded",
+    Content = "Main menu: Rayfield\nItems panel: Open via \"Open Items Panel\" button\nConfig operations fully fixed!",
+    Duration = 6
+})
